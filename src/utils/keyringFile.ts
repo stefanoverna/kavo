@@ -75,7 +75,7 @@ export async function findRecipientIds() {
   return uniq(ids);
 }
 
-export async function findRecipientPublicKeys() {
+export async function findRecipients() {
   const keyring = await keyringFile();
   const recipientIds = await findRecipientIds();
 
@@ -84,6 +84,6 @@ export async function findRecipientPublicKeys() {
       throw new Error(`No public key for recipient "${id}" found in keyring.`);
     }
 
-    return keyring.publicKeys[id];
+    return { id, publicKey: keyring.publicKeys[id] };
   });
 }

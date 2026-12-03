@@ -24,14 +24,14 @@ npx kavo init
 
 ### `keys:generate`
 
-Generates a new pair of private and public keys.
+Generates a new pair of post-quantum private and public keys (hybrid ML-KEM-768 + X25519). The public key starts with `age1pq1`, the private key with `AGE-SECRET-KEY-PQ-1`.
 
 ```sh
 npx kavo keys:generate [options]
 ```
 
 **Options:**
-- `-s`, `--save-private-key`: Save the private key in the user's home directory (`~/.kavo-secretkey`).
+- `-s`, `--save-private-key`: Save the private key in the user's home directory (`~/.kavo-privatekey`). If the file already exists, the new key is added to it and the old keys stay.
 
 ### `files:add`
 
@@ -146,3 +146,17 @@ Example keyring schema:
 
 - `$schema`: Optional schema URL.
 - `publicKeys`: The list of public keys, organized by ID. Only keys starting with "age" are valid.
+
+## Post-quantum keys
+
+Before version 0.3, kavo generated classical X25519 keys (`age1...`). A file encrypted for a classical key can be recorded today and decrypted later by a quantum computer. kavo still accepts classical keys, but it prints a warning each time it encrypts for one. A file is protected only when **all** its recipients have a post-quantum key (`age1pq1...`).
+
+To migrate:
+
+1. Each person runs `npx kavo keys:generate --save-private-key`. The new private key is added to `~/.kavo-privatekey`, next to the old one. The private key file can hold more than one key, one on each line, and kavo tries all of them to decrypt.
+2. Replace each public key in the keyring with the new `age1pq1...` key.
+3. In each repository, run `npx kavo files:reencrypt` and commit the result. No warning must be shown.
+4. Change the secrets that the files contain. The old encrypted files stay in the git history, and the migration does not protect them.
+5. When no repository uses the old key, remove its line from `~/.kavo-privatekey`.
+
+Post-quantum keys are larger: each recipient adds approximately 2 KB to an encrypted file (about 19 KB for nine recipients).

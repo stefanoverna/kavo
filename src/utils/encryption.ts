@@ -1,7 +1,7 @@
 import { dirname, resolve } from 'node:path';
 import { Decrypter, Encrypter } from 'age-encryption';
 import { configFile } from './configFile';
-import { findRecipientIds, findRecipientPublicKeys } from './keyringFile';
+import { findRecipients } from './keyringFile';
 import { askPrivateKey } from './prompt';
 import { readFile, writeFile } from './readWrite';
 
@@ -10,19 +10,54 @@ const footer = '-----END AGE ENCRYPTED FILE-----';
 
 let recipientsAlreadyCommunicated = false;
 
+// A recipient is post-quantum when its public key has a hybrid ML-KEM part.
+export function isPostQuantumRecipient(publicKey: string): boolean {
+  return publicKey.startsWith('age1pq1') || publicKey.startsWith('age1tagpq1');
+}
+
+// Reads one or more private keys from a text.
+// The text can contain one key on each line, as the private key file does.
+// Lines that start with "#" are comments.
+export function parseIdentities(raw: string): string[] {
+  const identities = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== '' && !line.startsWith('#'))
+    .flatMap((line) => line.split(/[\s,]+/))
+    .filter((identity) => identity !== '');
+
+  if (identities.length === 0) {
+    throw new Error('No private key found.');
+  }
+
+  return identities;
+}
+
 export async function encryptMessage(message: string): Promise<string> {
   const encrypter = new Encrypter();
+  const recipients = await findRecipients();
 
   if (!recipientsAlreadyCommunicated) {
     recipientsAlreadyCommunicated = true;
-    const recipientIds = await findRecipientIds();
     console.log(
-      `Encrypting for the following recipients: ${recipientIds.join(', ')}`,
+      `Encrypting for the following recipients: ${recipients.map((recipient) => recipient.id).join(', ')}`,
     );
+
+    const classicalIds = recipients
+      .filter((recipient) => !isPostQuantumRecipient(recipient.publicKey))
+      .map((recipient) => recipient.id);
+
+    // One classical recipient is sufficient to remove the post-quantum
+    // protection of the file, because each recipient can open the file key.
+    if (classicalIds.length > 0) {
+      console.error(
+        `WARNING: these recipients have a classical X25519 key: ${classicalIds.join(', ')}. The encrypted files are NOT safe from a future quantum computer until each recipient has a post-quantum key (age1pq1...). Create one with "kavo keys:generate".`,
+      );
+    }
   }
 
-  for (const publicKey of await findRecipientPublicKeys()) {
-    encrypter.addRecipient(publicKey);
+  for (const recipient of recipients) {
+    encrypter.addRecipient(recipient.publicKey);
   }
 
   const base64 = Buffer.from(await encrypter.encrypt(message)).toString(
@@ -49,7 +84,11 @@ export async function encryptFileAndWrite(path: string): Promise<void> {
 
 export async function decryptFile(path: string, privateKey = askPrivateKey()) {
   const decrypter = new Decrypter();
-  decrypter.addIdentity(privateKey);
+
+  // The decrypter tries each key, thus old and new keys can be used together.
+  for (const identity of parseIdentities(privateKey)) {
+    decrypter.addIdentity(identity);
+  }
 
   const content = readFile(`${path}.enc`);
 

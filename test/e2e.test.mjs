@@ -1,5 +1,5 @@
 import assert from 'node:assert';
-import { execSync } from 'node:child_process';
+import { execSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -62,12 +62,12 @@ describe('Kavo E2E Tests', () => {
     it('should generate valid age key pair', () => {
       const output = kavo('keys:generate');
 
-      // Check for public key
-      assert.match(output, /age1[a-z0-9]+/);
+      // Check for a post-quantum public key
+      assert.match(output, /age1pq1[a-z0-9]+/);
       assert.match(output, /Public key/);
 
       // Check for private key
-      assert.match(output, /AGE-SECRET-KEY-1[A-Z0-9]+/);
+      assert.match(output, /AGE-SECRET-KEY-PQ-1[A-Z0-9]+/);
       assert.match(output, /Private key/);
       assert.match(output, /NEVER SHARE/);
     });
@@ -76,8 +76,8 @@ describe('Kavo E2E Tests', () => {
       const output1 = kavo('keys:generate');
       const output2 = kavo('keys:generate');
 
-      const key1 = output1.match(/AGE-SECRET-KEY-1[A-Z0-9]+/)[0];
-      const key2 = output2.match(/AGE-SECRET-KEY-1[A-Z0-9]+/)[0];
+      const key1 = output1.match(/AGE-SECRET-KEY-PQ-1[A-Z0-9]+/)[0];
+      const key2 = output2.match(/AGE-SECRET-KEY-PQ-1[A-Z0-9]+/)[0];
 
       assert.notEqual(key1, key2, 'Generated keys should be unique');
     });
@@ -86,8 +86,8 @@ describe('Kavo E2E Tests', () => {
   describe('Encryption/Decryption', () => {
     it('should encrypt and decrypt a file', () => {
       const output = kavo('keys:generate');
-      const privateKey = output.match(/AGE-SECRET-KEY-1[A-Z0-9]+/)[0];
-      const publicKey = output.match(/age1[a-z0-9]+/)[0];
+      const privateKey = output.match(/AGE-SECRET-KEY-PQ-1[A-Z0-9]+/)[0];
+      const publicKey = output.match(/age1pq1[a-z0-9]+/)[0];
 
       // Create test files
       const configPath = join(testDir, '.kavo.json');
@@ -140,6 +140,98 @@ describe('Kavo E2E Tests', () => {
       // Verify decrypted content matches original
       const decryptedContent = readFileSync(secretPath, 'utf-8');
       assert.strictEqual(decryptedContent, secretContent);
+    });
+  });
+
+  describe('Post-quantum migration', () => {
+    // A classical X25519 key pair, as kavo generated before version 0.3.
+    const classicalPrivateKey =
+      'AGE-SECRET-KEY-1GFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPYYSJZGFPQ4EGAEX';
+
+    function setup(publicKeys) {
+      writeFileSync(
+        join(testDir, '.kavo.json'),
+        JSON.stringify({
+          keyring: pathToFileURL(join(testDir, 'keyring.json')).href,
+          recipients: { type: 'all' },
+          files: ['secret.txt'],
+        }),
+      );
+      writeFileSync(
+        join(testDir, 'keyring.json'),
+        JSON.stringify({ publicKeys }),
+      );
+    }
+
+    function run(args, env = {}) {
+      return spawnSync('node', [CLI_PATH, ...args], {
+        encoding: 'utf-8',
+        cwd: testDir,
+        env: { ...process.env, HOME: testDir, USERPROFILE: testDir, ...env },
+      });
+    }
+
+    it('should move a file from a classical key to a post-quantum key', async () => {
+      const { identityToRecipient } = await import('age-encryption');
+      const classicalPublicKey = await identityToRecipient(classicalPrivateKey);
+      const secretPath = join(testDir, 'secret.txt');
+      const encryptedPath = join(testDir, 'secret.txt.enc');
+      const keyFilePath = join(testDir, '.kavo-privatekey');
+
+      // The file is first encrypted for the classical key only
+      writeFileSync(secretPath, 'old secret');
+      setup({ test: classicalPublicKey });
+      const added = run(['files:add', 'secret.txt']);
+      assert.match(added.stderr, /WARNING: these recipients have a classical/);
+      assert.match(added.stderr, /test/);
+      const classicalSize = readFileSync(encryptedPath).length;
+
+      // The key file holds the old key, then keys:generate adds the new one
+      writeFileSync(keyFilePath, classicalPrivateKey);
+      const generated = run(['keys:generate', '--save-private-key']);
+      const newPrivateKey = generated.stdout.match(
+        /AGE-SECRET-KEY-PQ-1[A-Z0-9]+/,
+      )[0];
+      const newPublicKey = generated.stdout.match(/age1pq1[a-z0-9]+/)[0];
+      assert.strictEqual(
+        readFileSync(keyFilePath, 'utf-8'),
+        `${classicalPrivateKey}\n${newPrivateKey}\n`,
+      );
+
+      // The keyring changes to the new key, and the file is encrypted again
+      setup({ test: newPublicKey });
+      const reencrypted = run(['files:reencrypt']);
+      assert.strictEqual(reencrypted.status, 0, reencrypted.stderr);
+      assert.doesNotMatch(reencrypted.stderr, /WARNING/);
+      assert.ok(readFileSync(encryptedPath).length > classicalSize + 1000);
+
+      // The old key cannot open the file, the new key can
+      rmSync(keyFilePath);
+      rmSync(secretPath);
+      const withOldKey = run(['files:decrypt'], {
+        PRIVATE_KEY: classicalPrivateKey,
+      });
+      assert.notStrictEqual(withOldKey.status, 0);
+      const withNewKey = run(['files:decrypt'], { PRIVATE_KEY: newPrivateKey });
+      assert.strictEqual(withNewKey.status, 0, withNewKey.stderr);
+      assert.strictEqual(readFileSync(secretPath, 'utf-8'), 'old secret');
+    });
+
+    it('should warn when classical and post-quantum recipients are mixed', async () => {
+      const { identityToRecipient, generateHybridIdentity } = await import(
+        'age-encryption'
+      );
+      writeFileSync(join(testDir, 'secret.txt'), 'secret');
+      setup({
+        old: await identityToRecipient(classicalPrivateKey),
+        new: await identityToRecipient(await generateHybridIdentity()),
+      });
+
+      const added = run(['files:add', 'secret.txt']);
+      assert.match(
+        added.stderr,
+        /WARNING: these recipients have a classical X25519 key: old\./,
+      );
     });
   });
 

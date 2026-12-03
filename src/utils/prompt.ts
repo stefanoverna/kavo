@@ -15,7 +15,7 @@ export const privateKey = option({
   short: 'p',
   long: 'private-key',
   env: 'PRIVATE_KEY',
-  description: `Specify the private key to use (use wisely, it's better to ${privateKeyFilePath ? `store it in ~/${privateKeyFilename} or` : ''} pass it via env var)`,
+  description: `Specify the private key to use, or more than one separated by commas (use wisely, it's better to ${privateKeyFilePath ? `store it in ~/${privateKeyFilename} or` : ''} pass it via env var)`,
 });
 
 export function askPrivateKey() {
